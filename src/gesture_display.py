@@ -18,8 +18,8 @@ if not HAS_OPENGL:
     class GestureDisplayWidget(QWidget):
         def __init__(self):
             super().__init__()
-            self.setMinimumSize(450, 550)
-            
+            self.setMinimumSize(350, 450)
+
         def set_gesture_data(self, data: list): pass
         def get_gesture_data(self) -> list: return [0.0] * 5
         def paintEvent(self, event):
@@ -34,7 +34,7 @@ else:
 
         def __init__(self):
             super().__init__()
-            self.setMinimumSize(450, 550)
+            self.setMinimumSize(350, 450)
             
             self.finger_data = [0.0] * 5
             self._anim_data = [0.0] * 5

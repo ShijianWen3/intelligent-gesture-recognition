@@ -2,22 +2,28 @@
 
 from PyQt5.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                                QLabel, QComboBox, QPushButton, QProgressBar,
-                               QGroupBox, QLineEdit, QFileDialog, QMessageBox)
-from PyQt5.QtCore import QTimer
+                               QGroupBox, QLineEdit, QFileDialog, QMessageBox,
+                               QFrame, QScrollArea, QCheckBox, QSplitter,
+                               QSizePolicy)
+from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtGui import QFont
 from .serial_comm import SerialThread, get_available_ports
 from .gesture_display import GestureDisplayWidget
+from .model_predictor import ModelPredictor
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("手势数据接收上位机")
-        self.setGeometry(100, 100, 1000, 650)
+        self.setGeometry(100, 100, 1400, 600)
         self.serial_thread = None
         self.current_data = [0.0] * 5
         self.data_timer = QTimer()
         self.data_timer.timeout.connect(self.update_display)
+
+        # 模型预测器
+        self.predictor = ModelPredictor()
 
         self.setup_ui()
         self.apply_styles()
@@ -28,11 +34,20 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central_widget)
 
         main_layout = QHBoxLayout()
+        main_layout.setContentsMargins(0, 0, 0, 0)
         central_widget.setLayout(main_layout)
+
+        # 使用 QSplitter 严格控制左/中/右三栏的宽度比例为 1:1:1
+        # （普通 QHBoxLayout 的 stretch 因子只分配"剩余空间"，
+        #  会被子控件的 sizeHint/最小宽度挤占，导致比例失真）
+        self.main_splitter = QSplitter(Qt.Horizontal)
+        self.main_splitter.setChildrenCollapsible(False)
+        self.main_splitter.setHandleWidth(2)
+        main_layout.addWidget(self.main_splitter)
 
         # ===== 左侧面板 =====
         left_layout = QVBoxLayout()
-        left_layout.setSpacing(15)
+        left_layout.setSpacing(12)
 
         # 串口配置组
         serial_group = QGroupBox("串口配置")
@@ -133,12 +148,161 @@ class MainWindow(QMainWindow):
         save_group.setLayout(save_layout)
         left_layout.addWidget(save_group)
 
-        left_layout.addStretch()
-        main_layout.addLayout(left_layout, 1)
+        # 左侧栏容器：不再限制最大宽度，交给 splitter 严格控制比例
+        left_widget = QWidget()
+        left_widget.setLayout(left_layout)
+        left_widget.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.main_splitter.addWidget(left_widget)
 
-        # ===== 右侧手势显示 =====
+        # ===== 中间手势显示 =====
         self.gesture_display = GestureDisplayWidget()
-        main_layout.addWidget(self.gesture_display, 1)
+        self.gesture_display.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.main_splitter.addWidget(self.gesture_display)
+
+        # ===== 右侧模型识别面板 =====
+        right_layout = QVBoxLayout()
+        right_layout.setSpacing(15)
+
+        # 模型加载组
+        model_group = QGroupBox("模型识别")
+        model_layout = QVBoxLayout()
+        model_layout.setSpacing(10)
+
+        # 模型文件选择
+        model_file_layout = QHBoxLayout()
+        model_file_layout.addWidget(QLabel("模型文件:"))
+        self.model_input = QLineEdit()
+        self.model_input.setPlaceholderText("选择 .joblib 模型文件")
+        self.model_input.setReadOnly(True)
+        model_file_layout.addWidget(self.model_input)
+        self.browse_model_btn = QPushButton("浏览")
+        self.browse_model_btn.clicked.connect(self.browse_model)
+        model_file_layout.addWidget(self.browse_model_btn)
+        model_layout.addLayout(model_file_layout)
+
+        # 加载模型按钮
+        self.load_model_btn = QPushButton("加载模型")
+        self.load_model_btn.setObjectName("load_model_btn")
+        self.load_model_btn.clicked.connect(self.load_model)
+        model_layout.addWidget(self.load_model_btn)
+
+        # 模型状态
+        self.model_status_label = QLabel("状态: 未加载")
+        self.model_status_label.setStyleSheet("color: #F38BA8; font-weight: bold;")
+        model_layout.addWidget(self.model_status_label)
+
+        model_group.setLayout(model_layout)
+        right_layout.addWidget(model_group)
+
+        # 识别结果组
+        result_group = QGroupBox("识别结果 (Top 5)")
+        result_layout = QVBoxLayout()
+        result_layout.setSpacing(4)
+
+        # 创建5个结果显示标签
+        self.result_labels = []
+        self.result_frames = []
+
+        for i in range(5):
+            # 创建框架
+            frame = QFrame()
+            frame.setStyleSheet("""
+                QFrame {
+                    background-color: #313244;
+                    border-radius: 6px;
+                    padding: 3px;
+                }
+            """)
+            frame_layout = QHBoxLayout()
+            frame_layout.setContentsMargins(8, 5, 8, 5)
+
+            # 排名标签
+            rank_label = QLabel(f"#{i+1}")
+            rank_label.setStyleSheet("color: #6C7086; font-weight: bold; font-size: 14px;")
+            rank_label.setFixedWidth(25)
+            frame_layout.addWidget(rank_label)
+
+            # 类别标签
+            class_label = QLabel("-")
+            class_label.setStyleSheet("color: #CDD6F4; font-size: 13px; font-weight: bold;")
+            class_label.setAlignment(Qt.AlignCenter)
+            frame_layout.addWidget(class_label, 1)
+
+            # 置信度标签
+            conf_label = QLabel("-")
+            conf_label.setStyleSheet("color: #89B4FA; font-size: 12px;")
+            conf_label.setFixedWidth(65)
+            conf_label.setAlignment(Qt.AlignRight)
+            frame_layout.addWidget(conf_label)
+
+            frame.setLayout(frame_layout)
+            result_layout.addWidget(frame)
+
+            self.result_labels.append((class_label, conf_label))
+            self.result_frames.append(frame)
+
+        result_group.setLayout(result_layout)
+        right_layout.addWidget(result_group)
+
+        # 预测按钮（手动触发）
+        self.predict_btn = QPushButton("识别当前手势")
+        self.predict_btn.setObjectName("predict_btn")
+        self.predict_btn.clicked.connect(self.predict_current)
+        self.predict_btn.setEnabled(False)
+        right_layout.addWidget(self.predict_btn)
+
+        # 自动识别复选框
+        self.auto_predict_checkbox = QCheckBox("实时自动识别")
+        self.auto_predict_checkbox.setChecked(True)
+        self.auto_predict_checkbox.setStyleSheet("color: #CDD6F4; font-size: 14px;")
+        right_layout.addWidget(self.auto_predict_checkbox)
+
+        right_layout.addStretch()
+
+        # 手动测试组
+        test_group = QGroupBox("手动测试")
+        test_layout = QVBoxLayout()
+        test_layout.setSpacing(8)
+
+        # 5个数据输入框
+        self.test_inputs = []
+        finger_names = ["大拇指", "食指", "中指", "无名指", "小指"]
+        for i, name in enumerate(finger_names):
+            input_layout = QHBoxLayout()
+            label = QLabel(name)
+            label.setFixedWidth(50)
+            input_layout.addWidget(label)
+
+            input_edit = QLineEdit()
+            input_edit.setPlaceholderText("0.0-1.0")
+            input_edit.setText("0.5")
+            input_layout.addWidget(input_edit)
+
+            test_layout.addLayout(input_layout)
+            self.test_inputs.append(input_edit)
+
+        # 测试按钮
+        self.test_btn = QPushButton("测试识别")
+        self.test_btn.setObjectName("test_btn")
+        self.test_btn.clicked.connect(self.test_manual_data)
+        test_layout.addWidget(self.test_btn)
+
+        test_group.setLayout(test_layout)
+        right_layout.addWidget(test_group)
+
+        right_layout.addStretch()
+
+        right_widget = QWidget()
+        right_widget.setLayout(right_layout)
+        right_widget.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.main_splitter.addWidget(right_widget)
+
+        # 严格设置左/中/右三栏初始宽度比例为 1:1:1
+        self.main_splitter.setSizes([1000, 1000, 1000])
+        # 三栏使用相同的拉伸因子，窗口缩放时继续保持 1:1:1
+        self.main_splitter.setStretchFactor(0, 1)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.setStretchFactor(2, 1)
 
     def apply_styles(self):
         """应用深色主题样式"""
@@ -149,10 +313,10 @@ class MainWindow(QMainWindow):
             QGroupBox {
                 color: #CDD6F4;
                 border: 1px solid #45475A;
-                border-radius: 8px;
-                margin-top: 10px;
-                padding-top: 10px;
-                font-size: 16px;
+                border-radius: 6px;
+                margin-top: 6px;
+                padding-top: 6px;
+                font-size: 13px;
                 font-weight: bold;
             }
             QGroupBox::title {
@@ -199,6 +363,31 @@ class MainWindow(QMainWindow):
             QPushButton#connect_btn:pressed {
                 background-color: #94E2D5;
             }
+            QPushButton#load_model_btn {
+                background-color: #89B4FA;
+                color: #1E1E2E;
+            }
+            QPushButton#load_model_btn:pressed {
+                background-color: #74C7EC;
+            }
+            QPushButton#predict_btn {
+                background-color: #FAB387;
+                color: #1E1E2E;
+            }
+            QPushButton#predict_btn:pressed {
+                background-color: #F9E2AF;
+            }
+            QPushButton#predict_btn:disabled {
+                background-color: #45475A;
+                color: #6C7086;
+            }
+            QPushButton#test_btn {
+                background-color: #CBA6F7;
+                color: #1E1E2E;
+            }
+            QPushButton#test_btn:pressed {
+                background-color: #F5C2E7;
+            }
             QProgressBar {
                 background-color: #313244;
                 border: none;
@@ -206,6 +395,33 @@ class MainWindow(QMainWindow):
             }
             QProgressBar::chunk {
                 border-radius: 7px;
+            }
+            QCheckBox {
+                color: #CDD6F4;
+                font-size: 14px;
+            }
+            QCheckBox::indicator {
+                width: 18px;
+                height: 18px;
+            }
+            QCheckBox::indicator:unchecked {
+                background-color: #313244;
+                border: 2px solid #45475A;
+                border-radius: 4px;
+            }
+            QCheckBox::indicator:checked {
+                background-color: #A6E3A1;
+                border: 2px solid #A6E3A1;
+                border-radius: 4px;
+            }
+            QSplitter::handle {
+                background-color: #313244;
+            }
+            QSplitter::handle:hover {
+                background-color: #585B70;
+            }
+            QSplitter::handle:pressed {
+                background-color: #89B4FA;
             }
         """)
 
@@ -294,6 +510,10 @@ class MainWindow(QMainWindow):
         # 更新手势显示
         self.gesture_display.set_gesture_data(self.current_data)
 
+        # 自动识别
+        if self.auto_predict_checkbox.isChecked() and self.predictor.is_loaded():
+            self.predict_current()
+
     def browse_file(self):
         """选择保存文件"""
         file_path, _ = QFileDialog.getSaveFileName(
@@ -324,6 +544,157 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "成功", f"数据已保存到:\n{file_path}")
         except Exception as e:
             QMessageBox.critical(self, "错误", f"保存失败: {e}")
+
+    def browse_model(self):
+        """选择模型文件"""
+        file_path, _ = QFileDialog.getOpenFileName(
+            self, "选择模型文件", "", "Joblib Files (*.joblib);;All Files (*)"
+        )
+        if file_path:
+            self.model_input.setText(file_path)
+
+    def load_model(self):
+        """加载模型"""
+        model_path = self.model_input.text().strip()
+        if not model_path:
+            QMessageBox.warning(self, "警告", "请先选择模型文件")
+            return
+
+        if self.predictor.load_model(model_path):
+            self.model_status_label.setText(f"状态: 已加载 - {self.predictor.get_model_info()}")
+            self.model_status_label.setStyleSheet("color: #A6E3A1; font-weight: bold;")
+            self.predict_btn.setEnabled(True)
+            QMessageBox.information(self, "成功", f"模型加载成功\n{self.predictor.get_model_info()}")
+        else:
+            self.model_status_label.setText("状态: 加载失败")
+            self.model_status_label.setStyleSheet("color: #F38BA8; font-weight: bold;")
+            self.predict_btn.setEnabled(False)
+            QMessageBox.critical(self, "错误", "模型加载失败，请检查文件格式")
+
+    def predict_current(self):
+        """预测当前手势"""
+        if not self.predictor.is_loaded():
+            return
+
+        predicted_label, top5 = self.predictor.predict(self.current_data)
+
+        if top5 is None:
+            # 模型不支持概率预测
+            for class_label, conf_label in self.result_labels:
+                class_label.setText("-")
+                conf_label.setText("-")
+            return
+
+        # 更新显示
+        for i, (class_label, conf_label) in enumerate(self.result_labels):
+            if i < len(top5):
+                label, confidence = top5[i]
+                class_label.setText(str(label))
+                conf_label.setText(f"{confidence*100:.1f}%")
+
+                # 强调第一个（置信度最高）
+                if i == 0:
+                    self.result_frames[i].setStyleSheet("""
+                        QFrame {
+                            background-color: #45475A;
+                            border: 2px solid #A6E3A1;
+                            border-radius: 6px;
+                            padding: 3px;
+                        }
+                    """)
+                    class_label.setStyleSheet("color: #A6E3A1; font-size: 15px; font-weight: bold;")
+                    conf_label.setStyleSheet("color: #A6E3A1; font-size: 13px; font-weight: bold;")
+                else:
+                    self.result_frames[i].setStyleSheet("""
+                        QFrame {
+                            background-color: #313244;
+                            border-radius: 6px;
+                            padding: 3px;
+                        }
+                    """)
+                    class_label.setStyleSheet("color: #CDD6F4; font-size: 13px; font-weight: bold;")
+                    conf_label.setStyleSheet("color: #89B4FA; font-size: 12px;")
+            else:
+                class_label.setText("-")
+                conf_label.setText("-")
+                self.result_frames[i].setStyleSheet("""
+                    QFrame {
+                        background-color: #313244;
+                        border-radius: 8px;
+                        padding: 5px;
+                    }
+                """)
+                class_label.setStyleSheet("color: #CDD6F4; font-size: 15px; font-weight: bold;")
+                conf_label.setStyleSheet("color: #89B4FA; font-size: 14px;")
+
+    def test_manual_data(self):
+        """使用手动输入的数据进行测试"""
+        if not self.predictor.is_loaded():
+            QMessageBox.warning(self, "警告", "请先加载模型")
+            return
+
+        # 读取输入数据
+        try:
+            test_data = []
+            for input_edit in self.test_inputs:
+                value = float(input_edit.text())
+                # 限制范围在 0.0-1.0
+                value = max(0.0, min(1.0, value))
+                test_data.append(value)
+
+            # 更新当前数据（用于显示）
+            self.current_data = test_data
+
+            # 更新进度条和数值显示
+            for i, value in enumerate(test_data):
+                self.progress_bars[i].setValue(int(value * 100))
+                self.data_labels[i].setText(f"{value:.2f}")
+
+            # 更新手势显示
+            self.gesture_display.set_gesture_data(test_data)
+
+            # 进行预测
+            predicted_label, top5 = self.predictor.predict(test_data)
+
+            if top5 is None:
+                QMessageBox.warning(self, "警告", "模型不支持概率预测")
+                return
+
+            # 更新显示
+            for i, (class_label, conf_label) in enumerate(self.result_labels):
+                if i < len(top5):
+                    label, confidence = top5[i]
+                    class_label.setText(str(label))
+                    conf_label.setText(f"{confidence*100:.1f}%")
+
+                    # 强调第一个（置信度最高）
+                    if i == 0:
+                        self.result_frames[i].setStyleSheet("""
+                            QFrame {
+                                background-color: #45475A;
+                                border: 2px solid #A6E3A1;
+                                border-radius: 6px;
+                                padding: 3px;
+                            }
+                        """)
+                        class_label.setStyleSheet("color: #A6E3A1; font-size: 15px; font-weight: bold;")
+                        conf_label.setStyleSheet("color: #A6E3A1; font-size: 13px; font-weight: bold;")
+                    else:
+                        self.result_frames[i].setStyleSheet("""
+                            QFrame {
+                                background-color: #313244;
+                                border-radius: 6px;
+                                padding: 3px;
+                            }
+                        """)
+                        class_label.setStyleSheet("color: #CDD6F4; font-size: 13px; font-weight: bold;")
+                        conf_label.setStyleSheet("color: #89B4FA; font-size: 12px;")
+                else:
+                    class_label.setText("-")
+                    conf_label.setText("-")
+
+        except ValueError as e:
+            QMessageBox.warning(self, "警告", "请输入有效的数值 (0.0-1.0)")
 
     def closeEvent(self, event):
         """关闭窗口时清理"""
