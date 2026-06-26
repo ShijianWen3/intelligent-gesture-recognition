@@ -20,7 +20,7 @@ GestureReceiver 是一个用于手势识别研究的数据采集上位机，包�
 
 运行时ui界面效果：
 <p align="center">
-  <img src="assets/ui.png" alt="UI" width="500"/>
+  <img src="assets/ui.png" alt="UI" width="1000"/>
 </p>
 
 
