@@ -4,7 +4,7 @@ from PyQt5.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                                QLabel, QComboBox, QPushButton, QProgressBar,
                                QGroupBox, QLineEdit, QFileDialog, QMessageBox,
                                QFrame, QScrollArea, QCheckBox, QSplitter,
-                               QSizePolicy)
+                               QSizePolicy, QSpinBox)
 from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtGui import QFont
 from .serial_comm import SerialThread, get_available_ports
@@ -24,6 +24,12 @@ class MainWindow(QMainWindow):
 
         # 模型预测器
         self.predictor = ModelPredictor()
+
+        # 连续采集相关变量
+        self.continuous_collecting = False
+        self.collect_count = 0
+        self.target_count = 500
+        self.collected_data = []
 
         self.setup_ui()
         self.apply_styles()
@@ -133,7 +139,7 @@ class MainWindow(QMainWindow):
         file_layout = QHBoxLayout()
         file_layout.addWidget(QLabel("保存文件:"))
         self.file_input = QLineEdit()
-        self.file_input.setText("../gesture_data.txt")
+        self.file_input.setText("./dataset/test/gesture_data.txt")
         file_layout.addWidget(self.file_input)
         self.browse_btn = QPushButton("浏览")
         self.browse_btn.clicked.connect(self.browse_file)
@@ -147,6 +153,40 @@ class MainWindow(QMainWindow):
 
         save_group.setLayout(save_layout)
         left_layout.addWidget(save_group)
+
+        # 连续采集数据组
+        continuous_group = QGroupBox("连续采集数据")
+        continuous_layout = QVBoxLayout()
+        continuous_layout.setSpacing(10)
+
+        # 采集次数设置
+        count_layout = QHBoxLayout()
+        count_layout.addWidget(QLabel("采集次数:"))
+        self.collect_count_spin = QSpinBox()
+        self.collect_count_spin.setRange(10, 10000)
+        self.collect_count_spin.setValue(500)
+        self.collect_count_spin.setToolTip("每次采集的数据点数量")
+        count_layout.addWidget(self.collect_count_spin)
+        continuous_layout.addLayout(count_layout)
+
+        # 采集进度显示
+        self.collect_progress = QProgressBar()
+        self.collect_progress.setRange(0, 500)
+        self.collect_progress.setValue(0)
+        self.collect_progress.setTextVisible(True)
+        self.collect_progress.setFormat("%v / %m")
+        continuous_layout.addWidget(self.collect_progress)
+
+        # 开始/停止按钮
+        self.continuous_btn = QPushButton("开始连续采集")
+        self.continuous_btn.setObjectName("continuous_btn")
+        self.continuous_btn.clicked.connect(self.toggle_continuous_collect)
+        continuous_layout.addWidget(self.continuous_btn)
+
+        continuous_group.setLayout(continuous_layout)
+        left_layout.addWidget(continuous_group)
+
+        left_layout.addStretch()
 
         # 左侧栏容器：不再限制最大宽度，交给 splitter 严格控制比例
         left_widget = QWidget()
@@ -388,6 +428,24 @@ class MainWindow(QMainWindow):
             QPushButton#test_btn:pressed {
                 background-color: #F5C2E7;
             }
+            QPushButton#continuous_btn {
+                background-color: #F9E2AF;
+                color: #1E1E2E;
+            }
+            QPushButton#continuous_btn:pressed {
+                background-color: #FAB387;
+            }
+            QSpinBox {
+                background-color: #313244;
+                color: #CDD6F4;
+                border: 1px solid #45475A;
+                border-radius: 5px;
+                padding: 6px;
+                font-size: 14px;
+            }
+            QSpinBox:focus {
+                border: 1px solid #89B4FA;
+            }
             QProgressBar {
                 background-color: #313244;
                 border: none;
@@ -395,6 +453,9 @@ class MainWindow(QMainWindow):
             }
             QProgressBar::chunk {
                 border-radius: 7px;
+            }
+            QProgressBar {
+                color: #CDD6F4;
             }
             QCheckBox {
                 color: #CDD6F4;
@@ -509,6 +570,19 @@ class MainWindow(QMainWindow):
 
         # 更新手势显示
         self.gesture_display.set_gesture_data(self.current_data)
+
+        # 连续采集模式：自动保存数据
+        if self.continuous_collecting:
+            self.collected_data.append(self.current_data.copy())
+            self.collect_count += 1
+            self.collect_progress.setValue(self.collect_count)
+
+            if self.collect_count >= self.target_count:
+                # 采集完成，保存数据
+                self.save_collected_data()
+                self.stop_continuous_collect()
+                QMessageBox.information(self, "完成", f"连续采集完成！\n已采集 {self.collect_count} 条数据")
+                return
 
         # 自动识别
         if self.auto_predict_checkbox.isChecked() and self.predictor.is_loaded():
@@ -700,4 +774,75 @@ class MainWindow(QMainWindow):
         """关闭窗口时清理"""
         if self.serial_thread:
             self.serial_thread.disconnect()
+        if self.continuous_collecting:
+            self.stop_continuous_collect()
         event.accept()
+
+    def toggle_continuous_collect(self):
+        """切换连续采集状态"""
+        if self.continuous_collecting:
+            self.stop_continuous_collect()
+        else:
+            self.start_continuous_collect()
+
+    def start_continuous_collect(self):
+        """开始连续采集"""
+        label = self.label_input.text().strip()
+        if not label:
+            QMessageBox.warning(self, "警告", "请先输入手势标签")
+            return
+
+        file_path = self.file_input.text().strip()
+        if not file_path:
+            QMessageBox.warning(self, "警告", "请先指定保存文件")
+            return
+
+        self.target_count = self.collect_count_spin.value()
+        self.collected_data = []
+        self.collect_count = 0
+        self.continuous_collecting = True
+
+        self.collect_progress.setRange(0, self.target_count)
+        self.collect_progress.setValue(0)
+
+        self.continuous_btn.setText("停止采集")
+        self.continuous_btn.setStyleSheet("""
+            QPushButton#continuous_btn {
+                background-color: #F38BA8;
+                color: #1E1E2E;
+                border: none;
+                border-radius: 6px;
+                padding: 8px 15px;
+            }
+        """)
+
+    def stop_continuous_collect(self):
+        """停止连续采集"""
+        self.continuous_collecting = False
+        self.continuous_btn.setText("开始连续采集")
+        self.continuous_btn.setStyleSheet("""
+            QPushButton#continuous_btn {
+                background-color: #F9E2AF;
+                color: #1E1E2E;
+                border: none;
+                border-radius: 6px;
+                padding: 8px 15px;
+            }
+        """)
+
+    def save_collected_data(self):
+        """保存采集的数据"""
+        if not self.collected_data:
+            return
+
+        label = self.label_input.text().strip()
+        file_path = self.file_input.text().strip()
+
+        try:
+            with open(file_path, "a", encoding="utf-8") as f:
+                for data in self.collected_data:
+                    data_str = ",".join([f"{x:.4f}" for x in data])
+                    f.write(f"{label},{data_str}\n")
+            QMessageBox.information(self, "成功", f"已保存 {len(self.collected_data)} 条数据到:\n{file_path}")
+        except Exception as e:
+            QMessageBox.critical(self, "错误", f"保存失败: {e}")

@@ -25,7 +25,7 @@ if hasattr(Qt, 'AA_UseHighDpiPixmaps'):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("GestureReceiver")
-    app.setWindowIcon(QIcon('logo.png'))
+    app.setWindowIcon(QIcon('assets/logo.png'))
 
     window = MainWindow()
     window.show()
